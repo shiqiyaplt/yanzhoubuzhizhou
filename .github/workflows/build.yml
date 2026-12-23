@@ -1,0 +1,74 @@
+name: Build APK from ZIP
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Unzip project
+        run: |
+          set -e
+          mkdir -p proj
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          if [ -z "$ZIP" ]; then echo "ERROR: no zip in repo"; ls -la; exit 1; fi
+          echo "outer zip: $ZIP"
+          unzip -o -q "$ZIP" -d proj
+          INNER=$(find proj -maxdepth 2 -name "*.zip" | head -n 1 || true)
+          if [ -n "$INNER" ]; then echo "inner zip: $INNER"; unzip -o -q "$INNER" -d proj; fi
+          ROOT=$(find proj -name "settings.gradle" -o -name "settings.gradle.kts" | head -n 1)
+          if [ -z "$ROOT" ]; then echo "ERROR: settings.gradle not found"; find proj -maxdepth 3 | head -50; exit 1; fi
+          PROJ_ROOT=$(dirname "$ROOT")
+          echo "PROJ_ROOT=$PROJ_ROOT" >> "$GITHUB_ENV"
+
+      - name: Prepare Android SDK
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK root: $SDK"
+          ls "$SDK" || true
+          echo "platforms:"; ls "$SDK/platforms" || true
+          echo "build-tools:"; ls "$SDK/build-tools" || true
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          if [ ! -d "$SDK/platforms/android-34" ]; then
+            echo "android-34 not found, trying sdkmanager"
+            yes | sdkmanager --licenses > /dev/null 2>&1 || true
+            sdkmanager "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+
+      - name: Write local.properties
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > "$PROJ_ROOT/local.properties"
+          cat "$PROJ_ROOT/local.properties"
+
+      - name: Build Debug APK
+        run: |
+          cd "$PROJ_ROOT"
+          chmod +x gradlew || true
+          if [ -x ./gradlew ]; then
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
+
+      - name: Upload APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yz-phone-shell-debug-apk
+          path: "**/app/build/outputs/apk/debug/*.apk"
+          if-no-files-found: warn
